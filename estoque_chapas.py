@@ -692,9 +692,15 @@ class EstoqueChapas:
         # Informação sobre tamanhos
         if material_num in self.chapas:
             total_tamanhos = len([chapa for chapa in self.chapas[material_num]['chapas'] if chapa['ativo'] == 1])
+            if total_tamanhos < 7:
+                info_text = f"⚠️ Material com {total_tamanhos} tamanho(s) - Os 7 tamanhos padrão serão completados automaticamente"
+                cor = 'orange'
+            else:
+                info_text = f"💡 Material com {total_tamanhos} tamanhos diferentes - edição aplicará a todos"
+                cor = 'blue'
             info_label = ttk.Label(main_frame, 
-                                  text=f"💡 Material com {total_tamanhos} tamanhos diferentes - edição aplicará a todos",
-                                  font=('Arial', 9, 'italic'), foreground='blue')
+                                  text=info_text,
+                                  font=('Arial', 9, 'italic'), foreground=cor)
             info_label.pack(pady=(0, 15))
         
         # Campo Nome
@@ -791,34 +797,60 @@ class EstoqueChapas:
                     
                 operacao = operacao_var.get()
                 
-                # Calcular nova quantidade
+                # Calcular delta baseado na operação
                 if operacao == "entrada":
-                    delta = quantidade
+                    delta = quantidade  # Adicionar quantidade
+                    tipo_op = 'entrada'
                 elif operacao == "saida":
                     if quantidade > qtd_atual:
                         messagebox.showerror("Erro", f"Estoque insuficiente! Disponível: {qtd_atual}")
                         return
-                    delta = -quantidade
+                    delta = -quantidade  # Subtrair quantidade
+                    tipo_op = 'saida'
                 elif operacao == "definir":
-                    delta = quantidade - qtd_atual
+                    delta = quantidade  # Para definir, passar o valor direto
+                    tipo_op = 'definir'
                 
-                # Atualizar nome do material se mudou
+                print(f"\n📝 Operação: {operacao}")
+                print(f"   Quantidade digitada: {quantidade}")
+                print(f"   Quantidade atual: {qtd_atual}")
+                print(f"   Delta calculado: {delta}")
+                print(f"   Tipo operação: {tipo_op}")
+                
+                # Variáveis de controle
+                alteracoes_realizadas = []
+                
+                # 1. Atualizar nome do material se mudou
                 if novo_nome != nome_atual:
-                    self.atualizar_nome_material(material_num, novo_nome)
+                    if self.atualizar_nome_material(material_num, novo_nome):
+                        alteracoes_realizadas.append("Nome")
                 
-                # Atualizar estoque mínimo se mudou
+                # 2. Atualizar estoque mínimo se mudou (ANTES da quantidade)
                 if novo_minimo != qtd_min_atual:
-                    self.atualizar_estoque_minimo(material_num, novo_minimo)
+                    if self.atualizar_estoque_minimo(material_num, novo_minimo):
+                        alteracoes_realizadas.append("Estoque Mínimo")
                 
-                # Atualizar quantidade se necessário
-                if delta != 0:
-                    if not self.atualizar_quantidade_chapas(material_num, delta, operacao):
+                # 3. Atualizar quantidade se necessário
+                if delta != 0 or operacao == "definir":
+                    if not self.atualizar_quantidade_chapas(material_num, delta, tipo_op):
                         return
+                    alteracoes_realizadas.append("Quantidade")
                 
-                # Fechar janela e atualizar dados
+                # Fechar janela
                 janela.destroy()
-                self.atualizar_dados()
-                messagebox.showinfo("Sucesso", "Material atualizado com sucesso!")
+                
+                # Completar tamanhos padrão se necessário
+                self.completar_tamanhos_padrao(material_num)
+                
+                # Atualizar dados MANTENDO OS FILTROS
+                self.atualizar_dados_sem_limpar_filtros()
+                
+                # Mostrar mensagem de sucesso
+                if alteracoes_realizadas:
+                    msg = f"Material atualizado com sucesso!\n\nAlterações: {', '.join(alteracoes_realizadas)}"
+                    messagebox.showinfo("Sucesso", msg)
+                else:
+                    messagebox.showinfo("Informação", "Nenhuma alteração foi realizada.")
                 
             except ValueError:
                 messagebox.showerror("Erro", "Digite valores válidos!")
@@ -868,6 +900,7 @@ class EstoqueChapas:
     def atualizar_estoque_minimo(self, material_num, novo_minimo):
         """Atualiza o estoque mínimo do material no arquivo INI"""
         if material_num not in self.materiais:
+            print(f"Material {material_num} não encontrado")
             return False
             
         arquivo_material = self.materiais[material_num]['arquivo']
@@ -884,19 +917,31 @@ class EstoqueChapas:
                 if linha.strip().startswith('QTD_MIN_CHP='):
                     linhas[i] = f'QTD_MIN_CHP={novo_minimo}\n'
                     encontrado = True
+                    print(f"QTD_MIN_CHP atualizado para {novo_minimo} no material {material_num}")
                     break
             
             # Se não encontrou, adicionar ao final da seção [ESTOQUE]
             if not encontrado:
+                print(f"QTD_MIN_CHP não encontrado, tentando adicionar na seção [ESTOQUE]...")
                 for i, linha in enumerate(linhas):
                     if linha.strip().startswith('[ESTOQUE]'):
                         linhas.insert(i + 1, f'QTD_MIN_CHP={novo_minimo}\n')
                         encontrado = True
+                        print(f"QTD_MIN_CHP adicionado após [ESTOQUE]: {novo_minimo}")
                         break
+                
+                # Se ainda não encontrou seção ESTOQUE, adicionar no final
+                if not encontrado:
+                    linhas.append('\n[ESTOQUE]\n')
+                    linhas.append(f'QTD_MIN_CHP={novo_minimo}\n')
+                    encontrado = True
+                    print(f"Seção [ESTOQUE] criada com QTD_MIN_CHP={novo_minimo}")
             
             # Escrever arquivo atualizado
             with open(caminho_arquivo, 'w', encoding='utf-8') as f:
                 f.writelines(linhas)
+            
+            print(f"Arquivo {arquivo_material} salvo com sucesso")
                 
             # Atualizar dados em memória
             self.materiais[material_num]['qtd_min'] = novo_minimo
@@ -904,16 +949,286 @@ class EstoqueChapas:
             return True
             
         except Exception as e:
-            messagebox.showerror("Erro", f"Erro ao atualizar estoque mínimo: {e}")
+            erro_msg = f"Erro ao atualizar estoque mínimo: {e}"
+            print(erro_msg)
+            messagebox.showerror("Erro", erro_msg)
             return False
+    
+    def completar_tamanhos_padrao(self, material_num, quantidade_base=None):
+        """Completa os 7 tamanhos padrão de chapa se o arquivo tiver menos de 7 linhas"""
+        if material_num not in self.chapas:
+            print(f"Material {material_num} não tem arquivo CHP")
+            return False
+            
+        arquivo_chapa = self.chapas[material_num]['arquivo']
+        caminho_arquivo = os.path.join(self.chp_path, arquivo_chapa)
+        
+        # Tamanhos padrão das 7 linhas (altura, largura)
+        tamanhos_padrao = [
+            (2740.0, 1840.0),
+            (2740.0, 1845.0),
+            (2740.0, 1847.0),
+            (2747.0, 1840.0),
+            (2745.0, 1840.0),
+            (2745.0, 1845.0),
+            (2747.0, 1845.0)
+        ]
+        
+        try:
+            # Ler arquivo atual
+            with open(caminho_arquivo, 'r', encoding='utf-8') as f:
+                linhas = f.readlines()
+            
+            # Contar quantas linhas válidas existem
+            linhas_validas = [l for l in linhas if l.strip()]
+            num_linhas = len(linhas_validas)
+            
+            if num_linhas >= 7:
+                print(f"Arquivo {arquivo_chapa} já possui {num_linhas} linhas")
+                return True  # Já tem todas as linhas
+            
+            # Se quantidade_base não foi passada, usar a quantidade da primeira linha
+            if quantidade_base is None and num_linhas > 0:
+                # Extrair quantidade da primeira linha (PRESERVAR QUANTIDADE EXISTENTE)
+                primeira_linha = linhas_validas[0].strip()
+                # Tentar formato com espaços primeiro
+                partes = primeira_linha.split()
+                if len(partes) >= 3:
+                    try:
+                        quantidade_base = int(partes[2])
+                    except ValueError:
+                        # Tentar formato com ponto-e-vírgula
+                        partes = primeira_linha.split(';')
+                        if len(partes) >= 3:
+                            try:
+                                quantidade_base = int(partes[2])
+                            except ValueError:
+                                quantidade_base = 0
+                        else:
+                            quantidade_base = 0
+                else:
+                    quantidade_base = 0
+            elif quantidade_base is None:
+                quantidade_base = 0
+            
+            # Obter descrição do material para usar nos arquivos
+            material_nome = self.materiais.get(material_num, {}).get('nome', 'Material')
+            # Limitar descrição a 12 caracteres alfanuméricos
+            descricao = ''.join(c for c in material_nome if c.isalnum())[:12].upper().ljust(12, 'X')
+            
+            print(f"Completando {arquivo_chapa} de {num_linhas} para 7 linhas com quantidade {quantidade_base}")
+            
+            # Criar novas linhas baseadas nos tamanhos padrão
+            # Formato: ATIVO CODIGO QUANT ALTURA LARGURA _ DESCRIÇÃO
+            novas_linhas = []
+            for i, (altura, largura) in enumerate(tamanhos_padrao, start=1):
+                # Formatar linha com espaçamento adequado - ATIVO=1 para ATIVAR todas
+                nova_linha = f"{1:<8}{i:<7}{quantidade_base:<7}{altura:<7.1f}{largura:<7.1f}_ {descricao}\n"
+                novas_linhas.append(nova_linha)
+            
+            # Escrever arquivo com as 7 linhas
+            with open(caminho_arquivo, 'w', encoding='utf-8') as f:
+                f.writelines(novas_linhas)
+            
+            print(f"✅ Arquivo {arquivo_chapa} completado e ATIVADO com 7 linhas de tamanhos padrão")
+            return True
+            
+        except Exception as e:
+            erro_msg = f"Erro ao completar tamanhos: {e}"
+            print(erro_msg)
+            import traceback
+            traceback.print_exc()
+            return False
+    
+    def corrigir_arquivo_corrompido(self, material_num):
+        """Corrige arquivos CHP que estão no formato errado (com ponto-e-vírgula)"""
+        if material_num not in self.chapas:
+            return False
+            
+        arquivo_chapa = self.chapas[material_num]['arquivo']
+        caminho_arquivo = os.path.join(self.chp_path, arquivo_chapa)
+        
+        try:
+            # Ler arquivo atual
+            with open(caminho_arquivo, 'r', encoding='utf-8') as f:
+                linhas = f.readlines()
+            
+            # Verificar se está no formato errado (com ponto-e-vírgula)
+            primeira_linha = linhas[0].strip() if linhas else ""
+            if ';' not in primeira_linha:
+                # Arquivo já está no formato correto
+                return False
+            
+            print(f"🔧 Corrigindo arquivo corrompido: {arquivo_chapa}")
+            
+            # Tamanhos padrão (altura, largura)
+            tamanhos_padrao = [
+                (2740.0, 1840.0),
+                (2740.0, 1845.0),
+                (2740.0, 1847.0),
+                (2747.0, 1840.0),
+                (2745.0, 1840.0),
+                (2745.0, 1845.0),
+                (2747.0, 1845.0)
+            ]
+            
+            # Obter descrição do material
+            material_nome = self.materiais.get(material_num, {}).get('nome', 'Material')
+            descricao = ''.join(c for c in material_nome if c.isalnum())[:12].upper().ljust(12, 'X')
+            
+            # Extrair quantidades das linhas corrompidas
+            quantidades = []
+            for linha in linhas[:7]:
+                partes = linha.strip().split(';')
+                if len(partes) >= 3:
+                    try:
+                        qtd = int(partes[2])
+                        quantidades.append(qtd)
+                    except ValueError:
+                        quantidades.append(0)
+            
+            # Usar a menor quantidade ou 0 se não houver
+            quantidade = min(quantidades) if quantidades else 0
+            
+            print(f"   Quantidade detectada: {quantidade}")
+            
+            # Criar novas linhas no formato correto
+            novas_linhas = []
+            for i, (altura, largura) in enumerate(tamanhos_padrao, start=1):
+                # ATIVO=1 para ATIVAR todas as chapas
+                nova_linha = f"{1:<8}{i:<7}{quantidade:<7}{altura:<7.1f}{largura:<7.1f}_ {descricao}\n"
+                novas_linhas.append(nova_linha)
+            
+            # Escrever arquivo corrigido
+            with open(caminho_arquivo, 'w', encoding='utf-8') as f:
+                f.writelines(novas_linhas)
+            
+            print(f"   ✅ Arquivo {arquivo_chapa} corrigido e ATIVADO com sucesso!")
+            return True
+            
+        except Exception as e:
+            print(f"   ❌ Erro ao corrigir {arquivo_chapa}: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+    
+    def corrigir_todos_arquivos_corrompidos(self):
+        """Detecta e corrige todos os arquivos CHP corrompidos"""
+        if not messagebox.askyesno("Corrigir Arquivos Corrompidos",
+                                  "Esta operação irá detectar e corrigir AUTOMATICAMENTE\n"
+                                  "todos os arquivos CHP que estão no formato errado\n"
+                                  "(com ponto-e-vírgula ao invés de espaços).\n\n"
+                                  "Os arquivos serão convertidos para o formato correto:\n"
+                                  "ATIVO CODIGO QUANT ALTURA LARGURA _ DESCRIÇÃO\n\n"
+                                  "A quantidade atual será preservada.\n\n"
+                                  "Deseja continuar?"):
+            return
+        
+        print("\n🔧 Iniciando correção de arquivos corrompidos...")
+        arquivos_processados = 0
+        arquivos_corrigidos = 0
+        
+        for numero in self.chapas.keys():
+            if self.corrigir_arquivo_corrompido(numero):
+                arquivos_corrigidos += 1
+            arquivos_processados += 1
+        
+        # Recarregar dados
+        self.carregar_chapas()
+        self.preencher_dados_filtrados()
+        
+        # Mostrar resultado
+        msg = f"✅ Processo concluído!\n\n"
+        msg += f"Arquivos verificados: {arquivos_processados}\n"
+        msg += f"Arquivos corrigidos: {arquivos_corrigidos}\n"
+        msg += f"Arquivos já corretos: {arquivos_processados - arquivos_corrigidos}"
+        
+        messagebox.showinfo("Correção Concluída", msg)
+        print(f"\n✅ Total: {arquivos_corrigidos} arquivos corrigidos de {arquivos_processados}")
+    
+    def completar_todos_tamanhos(self):
+        """Completa os 7 tamanhos padrão em todos os materiais que precisam"""
+        if not messagebox.askyesno("Completar Tamanhos Padrão",
+                                  "Esta operação verificará todos os arquivos CHP e completará\n"
+                                  "automaticamente os 7 tamanhos padrão nos materiais que tiverem\n"
+                                  "menos de 7 linhas.\n\n"
+                                  "Tamanhos padrão (ordem do sistema):\n"
+                                  "1. 2740x1840\n"
+                                  "2. 2740x1845\n"
+                                  "3. 2740x1847\n"
+                                  "4. 2747x1840\n"
+                                  "5. 2745x1840\n"
+                                  "6. 2745x1845\n"
+                                  "7. 2747x1845\n\n"
+                                  "Deseja continuar?"):
+            return
+        
+        print("\n🔧 Iniciando processo de completar tamanhos padrão...")
+        arquivos_processados = 0
+        arquivos_completados = 0
+        
+        for numero in self.chapas.keys():
+            if self.completar_tamanhos_padrao(numero):
+                arquivos_completados += 1
+            arquivos_processados += 1
+        
+        # Recarregar dados
+        self.carregar_chapas()
+        self.preencher_dados_filtrados()
+        
+        # Mostrar resultado
+        msg = f"✅ Processo concluído!\n\n"
+        msg += f"Arquivos processados: {arquivos_processados}\n"
+        msg += f"Arquivos completados: {arquivos_completados}\n"
+        msg += f"Arquivos que já tinham 7 linhas: {arquivos_processados - arquivos_completados}"
+        
+        messagebox.showinfo("Completar Tamanhos", msg)
             
     def sincronizar_quantidades(self):
         """Sincroniza quantidades - aplica a menor quantidade das 7 linhas para todas"""
-        if not messagebox.askyesno("Confirmar Sincronização", 
-                                  "Esta operação irá sincronizar as quantidades de todos os arquivos CHP.\n\n"
-                                  "Para cada material, a MENOR quantidade entre as 7 linhas será aplicada "
-                                  "a todas as linhas.\n\nDeseja continuar?"):
+        if not messagebox.askyesno("Confirmar Sincronização Completa", 
+                                  "Esta operação irá:\n\n"
+                                  "1️⃣ COMPLETAR arquivos com menos de 7 linhas\n"
+                                  "2️⃣ CORRIGIR arquivos com formato incorreto\n"
+                                  "3️⃣ SINCRONIZAR quantidades entre as 7 linhas\n"
+                                  "4️⃣ ATIVAR todas as chapas desativadas\n\n"
+                                  "⚠️ As quantidades EXISTENTES serão PRESERVADAS!\n"
+                                  "Apenas a sincronização aplicará a menor quantidade.\n\n"
+                                  "✅ Todas as chapas serão ATIVADAS automaticamente.\n\n"
+                                  "Deseja continuar?"):
             return
+        
+        print("\n" + "="*80)
+        print("🔄 INICIANDO SINCRONIZAÇÃO COMPLETA")
+        print("="*80)
+        
+        # ETAPA 1: COMPLETAR TAMANHOS (preservando quantidades)
+        print("\n📐 ETAPA 1/3: Completando arquivos com menos de 7 linhas...")
+        print("-" * 80)
+        arquivos_completados = 0
+        for numero in list(self.chapas.keys()):
+            if self.completar_tamanhos_padrao(numero):
+                arquivos_completados += 1
+        print(f"✅ {arquivos_completados} arquivo(s) completado(s)\n")
+        
+        # Recarregar chapas após completar
+        self.carregar_chapas()
+        
+        # ETAPA 2: CORRIGIR ARQUIVOS CORROMPIDOS (preservando quantidades)
+        print("🔧 ETAPA 2/3: Corrigindo arquivos com formato incorreto...")
+        print("-" * 80)
+        arquivos_corrigidos = 0
+        for numero in list(self.chapas.keys()):
+            if self.corrigir_arquivo_corrompido(numero):
+                arquivos_corrigidos += 1
+        print(f"✅ {arquivos_corrigidos} arquivo(s) corrigido(s)\n")
+        
+        # Recarregar chapas após corrigir
+        self.carregar_chapas()
+        
+        # ETAPA 3: SINCRONIZAR QUANTIDADES
+        print("🔄 ETAPA 3/3: Sincronizando quantidades entre as 7 linhas...")
+        print("-" * 80)
             
         relatorio_sync = []
         arquivos_processados = 0
@@ -954,6 +1269,9 @@ class EstoqueChapas:
                 # Encontrar menor quantidade
                 menor_quantidade = min(quantidades)
                 
+                # Obter quantidade ANTERIOR (antes da sincronização)
+                quantidade_anterior = quantidades[0]  # Usar primeira linha como referência
+                
                 # Verificar se precisa sincronizar
                 if all(q == menor_quantidade for q in quantidades):
                     # Todas já estão iguais
@@ -961,13 +1279,16 @@ class EstoqueChapas:
                 
                 # Nome do material para relatório
                 nome_material = "Desconhecido"
+                material_espessura = 18
                 if numero in self.materiais:
                     nome_material = self.materiais[numero]['nome']
+                    material_espessura = self.materiais[numero].get('espessura', 18)
                 
-                # Aplicar menor quantidade a todas as linhas
+                # Aplicar menor quantidade a todas as linhas e ATIVAR todas
                 novas_linhas = []
                 for i in range(7):
                     partes = linhas_dados[i]
+                    partes[0] = '1'  # ATIVAR chapa (campo ATIVO)
                     partes[2] = str(menor_quantidade)  # Atualizar quantidade
                     nova_linha = ' '.join(partes) + '\n'
                     novas_linhas.append(nova_linha)
@@ -979,6 +1300,30 @@ class EstoqueChapas:
                 # Escrever arquivo atualizado
                 with open(caminho_arquivo, 'w', encoding='utf-8') as f:
                     f.writelines(novas_linhas)
+                
+                # REGISTRAR MOVIMENTAÇÃO NO HISTÓRICO
+                if menor_quantidade != quantidade_anterior:
+                    if menor_quantidade < quantidade_anterior:
+                        # DIMINUIU = SAÍDA
+                        tipo_mov = 'saida'
+                        delta = quantidade_anterior - menor_quantidade
+                        print(f"   📉 {nome_material[:40]}: {quantidade_anterior} → {menor_quantidade} (SAÍDA de {delta})")
+                    else:
+                        # AUMENTOU = ENTRADA
+                        tipo_mov = 'entrada'
+                        delta = menor_quantidade - quantidade_anterior
+                        print(f"   📈 {nome_material[:40]}: {quantidade_anterior} → {menor_quantidade} (ENTRADA de {delta})")
+                    
+                    # Registrar no histórico
+                    self.gerenciador_relatorios.registrar_movimentacao(
+                        material_num=numero,
+                        material_nome=nome_material,
+                        tipo=tipo_mov,
+                        quantidade=delta,
+                        quantidade_anterior=quantidade_anterior,
+                        quantidade_nova=menor_quantidade,
+                        espessura=material_espessura
+                    )
                 
                 # Adicionar ao relatório
                 relatorio_sync.append({
@@ -995,6 +1340,18 @@ class EstoqueChapas:
                 print(f"Erro ao processar {arquivo}: {e}")
                 
             arquivos_processados += 1
+        
+        print(f"✅ {arquivos_alterados} arquivo(s) sincronizado(s)\n")
+        
+        print("="*80)
+        print("✅ SINCRONIZAÇÃO COMPLETA FINALIZADA")
+        print("="*80)
+        print(f"📐 Arquivos completados: {arquivos_completados}")
+        print(f"🔧 Arquivos corrigidos: {arquivos_corrigidos}")
+        print(f"🔄 Arquivos sincronizados: {arquivos_alterados}")
+        print(f"✅ Todas as chapas foram ATIVADAS automaticamente")
+        print(f"📊 Total processados: {arquivos_processados}")
+        print("="*80 + "\n")
         
         # Mostrar relatório
         self.mostrar_relatorio_sincronizacao(relatorio_sync, arquivos_processados, arquivos_alterados)
@@ -1131,6 +1488,15 @@ class EstoqueChapas:
         self.carregar_chapas()
         self.preencher_dados()
         messagebox.showinfo("Sucesso", "Dados atualizados com sucesso!")
+    
+    def atualizar_dados_sem_limpar_filtros(self):
+        """Atualiza os dados mantendo os filtros ativos"""
+        # Recarregar arquivos
+        self.carregar_materiais()
+        self.carregar_chapas()
+        
+        # Atualizar exibição mantendo filtros
+        self.preencher_dados_filtrados()
         
     def obter_estoque_atual(self, material_num):
         """Obtém a quantidade atual de chapas de um material (menor valor entre as linhas)"""
@@ -1151,6 +1517,12 @@ class EstoqueChapas:
         # Obter quantidade anterior
         qtd_anterior = self.obter_estoque_atual(material_num)
         
+        print(f"\n🔧 Atualizando quantidade do material {material_num}:")
+        print(f"   Arquivo: {arquivo_chapa}")
+        print(f"   Quantidade anterior: {qtd_anterior}")
+        print(f"   Delta: {delta_quantidade}")
+        print(f"   Operação: {tipo_operacao}")
+        
         try:
             # Ler arquivo atual
             with open(caminho_arquivo, 'r', encoding='utf-8') as f:
@@ -1160,18 +1532,40 @@ class EstoqueChapas:
             novas_linhas = []
             for i in range(min(7, len(linhas))):
                 linha = linhas[i].strip()
+                if not linha:  # Pular linhas vazias
+                    continue
+                    
+                # Formato: ATIVO CODIGO QUANT ALTURA LARGURA _ DESCRICAO
                 partes = linha.split()
                 
                 if len(partes) >= 6:
-                    # Atualizar quantidade (coluna 2, índice 2)
-                    nova_quantidade = int(partes[2]) + delta_quantidade
+                    ativo = '1'  # Forçar ATIVO ao atualizar
+                    codigo = partes[1]
+                    qtd_atual_linha = int(partes[2])
+                    altura = partes[3]
+                    largura = partes[4]
+                    underscore = partes[5] if len(partes) > 5 else '_'
+                    descricao = ' '.join(partes[6:]) if len(partes) > 6 else ''
+                    
+                    # Calcular nova quantidade
+                    if tipo_operacao == 'definir':
+                        # Definir total: usar o delta diretamente como valor final
+                        nova_quantidade = delta_quantidade
+                    else:
+                        # Entrada/Saída: somar o delta
+                        nova_quantidade = qtd_atual_linha + delta_quantidade
+                    
                     # Garantir que não fique negativo
                     nova_quantidade = max(0, nova_quantidade)
-                    partes[2] = str(nova_quantidade)
                     
-                    nova_linha = ' '.join(partes) + '\n'
+                    print(f"   Linha {i+1}: {qtd_atual_linha} → {nova_quantidade}")
+                    
+                    # Reconstruir linha mantendo o formato original
+                    nova_linha = f"{ativo:<8}{codigo:<7}{nova_quantidade:<7}{altura:<7}{largura:<7}{underscore} {descricao}\n"
                     novas_linhas.append(nova_linha)
                 else:
+                    # Linha com formato incorreto, manter como está
+                    print(f"   AVISO: Linha {i+1} com formato inesperado: {linha}")
                     novas_linhas.append(linha + '\n')
             
             # Adicionar linhas restantes (se houver)
@@ -1182,10 +1576,17 @@ class EstoqueChapas:
             with open(caminho_arquivo, 'w', encoding='utf-8') as f:
                 f.writelines(novas_linhas)
             
+            print(f"   ✅ Arquivo salvo com sucesso")
+            
+            # Recarregar chapas para pegar a nova quantidade
+            self.carregar_chapas()
+            
             # Obter nova quantidade e registrar no histórico
             qtd_nova = self.obter_estoque_atual(material_num)
             material_nome = self.materiais[material_num]['nome']
             material_espessura = self.materiais[material_num].get('espessura', 18)
+            
+            print(f"   Quantidade final: {qtd_nova}")
             
             self.gerenciador_relatorios.registrar_movimentacao(
                 material_num=material_num,
@@ -1200,7 +1601,11 @@ class EstoqueChapas:
             return True
             
         except Exception as e:
-            messagebox.showerror("Erro", f"Erro ao atualizar arquivo de chapas: {e}")
+            erro_msg = f"Erro ao atualizar arquivo de chapas: {e}"
+            print(erro_msg)
+            import traceback
+            traceback.print_exc()
+            messagebox.showerror("Erro", erro_msg)
             return False
             
     def extrair_numero(self, valor_str):
